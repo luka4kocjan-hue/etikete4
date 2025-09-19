@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+  <meta charset="UTF-8">
+  <title>Generator etiket</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    #tableWrap { width: 100%; overflow-x: hidden; text-align: center; }
+    table { border-collapse: collapse; margin: auto; width: 100%; table-layout: fixed; }
+    th, td { border: 1px solid #999; padding: 5px; text-align: center; word-wrap: break-word; }
+    td.selected { background: #d0ebff; }
+    #labels { margin-top: 20px; }
+    .label-item { border: 1px dashed #333; padding: 5px; margin: 5px 0; }
+    .controls { margin-top: 10px; }
+    button { margin: 5px; }
+  </style>
+</head>
+<body>
+  <h2>Generator etiket iz Excel tabele</h2>
+  <input type="file" id="inputExcel" accept=".xlsx, .xls"><br><br>
+  <div id="tableWrap"><table id="excelTable"></table></div>
+  <div id="labels"></div>
+  <button onclick="generatePDF()">Prenesi PDF</button>
+
+<script>
+let workbookData = [];
+let merges = [];
+let selectedCells = [];
+let labels = [];
+
+document.getElementById('inputExcel').addEventListener('change', handleFile, false);
+
+function handleFile(e) {
+  const reader = new FileReader();
+  reader.onload = function(event) {
+    const data = new Uint8Array(event.target.result);
+    const wb = XLSX.read(data, {type: 'array'});
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    merges = sheet['!merges'] || [];
+    renderTable(sheet);
+  };
+  reader.readAsArrayBuffer(e.target.files[0]);
+}
+
+function renderTable(sheet) {
+  const range = XLSX.utils.decode_range(sheet['!ref']);
+  const table = document.getElementById('excelTable');
+  table.innerHTML = "";
+
+  for (let R = range.s.r; R <= range.e.r; ++R) {
+    const row = table.insertRow(-1);
+    for (let C = range.s.c; C <= range.e.c; ++C) {
+      let cellRef = XLSX.utils.encode_cell({r: R, c: C});
+      let isMerged = false;
+      for (const m of merges) {
+        if (R >= m.s.r && R <= m.e.r && C >= m.s.c && C <= m.e.c) {
+          if (R === m.s.r && C === m.s.c) {
+            const td = row.insertCell(-1);
+            td.rowSpan = (m.e.r - m.s.r + 1);
+            td.colSpan = (m.e.c - m.s.c + 1);
+            td.innerText = sheet[cellRef] ? sheet[cellRef].v : "";
+            td.onclick = () => toggleCell(R,C);
+          }
+          isMerged = true;
+          break;
+        }
+      }
+      if (!isMerged) {
+        const td = row.insertCell(-1);
+        td.innerText = sheet[cellRef] ? sheet[cellRef].v : "";
+        td.onclick = () => toggleCell(R,C);
+      }
+    }
+  }
+}
+
+function toggleCell(r,c) {
+  const table = document.getElementById('excelTable');
+  const cell = table.rows[r].cells[c];
+  if (!cell) return;
+  if (cell.classList.contains("selected")) {
+    cell.classList.remove("selected");
+    selectedCells = selectedCells.filter(sel => !(sel.r === r && sel.c === c));
+  } else {
+    cell.classList.add("selected");
+    selectedCells.push({r:r,c:c,text:cell.innerText});
+  }
+  addLabel();
+}
+
+function addLabel() {
+  if (selectedCells.length === 0) return;
+  const text = selectedCells.map(s=>s.text).join(" | ");
+  const label = { text: text, repeat: 1 };
+  labels.push(label);
+  selectedCells = [];
+  refreshLabels();
+}
+
+function refreshLabels() {
+  const container = document.getElementById('labels');
+  container.innerHTML = "";
+  labels.forEach((label, idx) => {
+    const div = document.createElement("div");
+    div.className = "label-item";
+    div.innerHTML = `
+      <b>Etiketa ${idx+1}:</b> ${label.text}
+      <div class="controls">
+        Ponovitve: <input type="number" value="${label.repeat}" min="1" onchange="updateRepeat(${idx}, this.value)">
+        <button onclick="editLabel(${idx})">Uredi</button>
+        <button onclick="deleteLabel(${idx})">Izbriši</button>
+      </div>
+    `;
+    container.appendChild(div);
+  });
+}
+
+function updateRepeat(i, val) {
+  labels[i].repeat = parseInt(val);
+}
+
+function editLabel(i) {
+  const nov = prompt("Uredi vsebino etikete:", labels[i].text);
+  if (nov !== null) {
+    labels[i].text = nov;
+    refreshLabels();
+  }
+}
+
+function deleteLabel(i) {
+  labels.splice(i,1);
+  refreshLabels();
+}
+
+function generatePDF() {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 10;
+  const labelWidth = (pageWidth - margin*2) / 3;
+  const labelHeight = 45;
+
+  let x = margin, y = margin, col = 0;
+
+  labels.forEach(label => {
+    for (let i=0; i<label.repeat; i++) {
+      doc.rect(x, y, labelWidth, labelHeight);
+      let text = label.text;
+      let fontSize = 12;
+      doc.setFontSize(fontSize);
+      while (doc.getTextWidth(text) > labelWidth - 4 && fontSize > 6) {
+        fontSize--;
+        doc.setFontSize(fontSize);
+      }
+      doc.text(text, x+2, y+labelHeight/2, {baseline:"middle"});
+      col++;
+      x += labelWidth;
+      if (col >= 3) {
+        col = 0;
+        x = margin;
+        y += labelHeight + 5;
+        if (y + labelHeight > doc.internal.pageSize.getHeight() - margin) {
+          doc.addPage();
+          x = margin; y = margin;
+        }
+      }
+    }
+  });
+  doc.save("etikete.pdf");
+}
+</script>
+</body>
+</html>
